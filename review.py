@@ -1,0 +1,121 @@
+"""只读重判和经验检索。CPU 记录只能产生语义建议，不能参加 A3 性能排名。"""
+import argparse
+import json
+from pathlib import Path
+import sys
+from rsi import RUNS, checksums, grade
+from task14157 import read, check, sha, dump, ROOT
+from bridge import assess
+
+
+def validate(run):
+    check(read(run/"SHA256.json") == checksums(run), "实验摘要不匹配")
+    summary = read(run/"summary.json")
+    cfg = read(run/"protocol.json")
+    ledger = [json.loads(x) for x in (run/"ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    check(ledger and summary["rounds"] == ledger, "台账与汇总不一致")
+    previous = summary["initial"]
+    for row in ledger:
+        name = row["id"]
+        check(name.isidentifier(), "非法实验标识")
+        folder = run/name
+        plan = read(folder/"plan.json")
+        check(plan["backend"] == summary["backend"] and plan["sources"] == row["sources"], "来源不一致")
+        check(row["sources"]["baseline"] == (summary["initial"] if name=="final" else previous), "父版本不符")
+        if row["action"]=="STOP_ERROR":
+            continue
+        result = assess(folder,plan)
+        check(result == read(folder/"assessment.json"), "重判不一致 " + name)
+        check(grade(name,summary["backend"],result,cfg) == row["action"], "晋级逻辑不一致")
+        if row["action"]=="SCREEN_PASS":
+            previous = row["sources"]["candidate"]
+    expected = previous if summary["status"]=="A3_SCREEN_CONFIRMED" else summary["initial"]
+    check(summary["parent"] == expected, "父版本指针异常")
+    return summary
+
+
+def collect(run):
+    s = validate(run)
+    out = ROOT/"knowledge"/"14157"/s["id"]
+    out.mkdir(parents=True,exist_ok=True)
+    records = []
+    lines = ["# #14157 实验复盘", "", "## 范围", "",
+             "实验编号 `"+s["id"]+"`。控制器状态 `"+s["status"]+"`。",
+             "本次运行没有自动合并补丁。历史默认 GPU 对照逐位一致 %d/48，绝对误差超限 %d 个元素。" %
+             (s["gpu_history"]["default_gpu_bitwise_matches"],s["gpu_history"]["default_gpu_above_1e-5"])]
+    if s.get("prior_run"):
+        lines.append("已读取同后端历史复盘 `"+s["prior_run"]+"`，新候选优先。")
+    if s["backend"]=="cpu":
+        lines += ["", "**仅 CPU 语义回放。** 以 48 组历史 A3 输出与 7 组自建边界为参考。"
+                  "CPU 耗时受串行解释开销影响，不能作为 NPU 加速比或候选排序依据。"]
+    lines += ["","## 逐轮判定","","| 轮次 | 语义通过 / 实测 | 处理 | 根据 |","|---|---:|---|---|"]
+    for r in s["rounds"]:
+        trial = run/r["id"]
+        plan = read(trial/"plan.json")
+        action = r["action"]
+        if action=="REJECTED_AS_EXPECTED":
+            tip="在新候选上优先复查重复草稿和尾块。故障注入已触发正确性拒绝。"
+        elif action=="DIAGNOSTIC_ONLY":
+            tip="进入候选清单，待独占 A3 上验证。不能按 CPU 时间排序。"
+        elif action=="CPU_NOISY":
+            tip="自对照波动过大，仅保留功能验证，禁止采用性能结论。"
+        elif action=="ROLLBACK_QUALITY":
+            tip="先还原失败用例，修复后才能重测。"
+        elif action=="AA_OK":
+            tip="自对照在本轮预设范围内，仍需独立复验。"
+        elif action.startswith("STOP"):
+            tip="暂停搜索，查看本轮 worker.log、环境和失败回执。"
+        elif action=="SCREEN_PASS":
+            tip="仅通过单算子筛选，核对 final 及整任务缺口。"
+        else:
+            tip="检查配对区间、对照退化与命中路径，保持原父版本。"
+        records.append(dict(task=s["task"],backend=s["backend"],run=s["id"],id=r["id"],
+                      action=action,source=r["sources"]["candidate"],base=s["initial"],
+                      hypothesis=r["hypothesis"],falsifier=plan["mechanism"]["falsifier"],
+                      first_failure=r.get("first_failure"),next_step=tip,approved_for_release=False,
+                      receipts=str((trial/"assessment.json").relative_to(ROOT).as_posix()),
+                      evidence_sha256=sha((trial/"assessment.json").read_bytes())))
+        label = f"{r['passed']} / {r['checked']}" if "checked" in r else "未完成"
+        lines.append(f"| [{r['id']}](../../../runs/{s['id']}/{r['id']}/assessment.json) | {label} | {action} | "
+                     + (r.get("first_failure") or r["reason"])+" |")
+    lines += ["","## 下轮建议",""]+["- **"+r["id"]+"**  "+r["next_step"] for r in records]
+    lines += ["","## 未完成的验收",""]+["- "+v for v in s["blocked"]]
+    lines += ["",f"[逐轮台账](../../../runs/{s['id']}/ledger.jsonl) · [完整汇总](../../../runs/{s['id']}/summary.json)"]
+    dump(out/"records.json", records)
+    report = out/"复盘.md"
+    content = "\n".join(lines)+"\n"
+    report.write_text(content, encoding="utf-8")
+    check(report.read_text(encoding="utf-8")==content and content.count("## 逐轮判定")==1, "复盘写入异常")
+    print(report)
+    return records
+
+
+def latest(backend):
+    for path in sorted((ROOT/"knowledge"/"14157").glob("*-"+backend+"/records.json"),reverse=True):
+        records = read(path)
+        if records:
+            run = RUNS/path.parent.name
+            summary=validate(run)
+            check(summary["backend"] == backend and all(
+                sha((ROOT/r["receipts"]).read_bytes())==r["evidence_sha256"] for r in records),
+                "记录与实验不符")
+            check([r["source"] for r in records] == [r["sources"]["candidate"] for r in summary["rounds"]]
+                  and [r["action"] for r in records] == [r["action"] for r in summary["rounds"]],
+                  "经验条目与原始判定不符")
+            return records
+    return []
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--run",type=Path)
+    p.add_argument("--backend",choices=["cpu","npu"],default="cpu")
+    p.add_argument("--find",action="store_true")
+    args=p.parse_args()
+    if args.find:
+        print(json.dumps(latest(args.backend),ensure_ascii=False,indent=2))
+    else:
+        path=args.run or max(RUNS.glob("*T*Z-"+args.backend),default=None)
+        if path is None:
+            sys.exit("未找到对应实验")
+        collect(path.resolve())

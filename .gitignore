@@ -1,0 +1,17 @@
+__pycache__/
+.cache/
+runs/
+dist/
+*.pyc
+knowledge/
+.venv/
+.env
+.env.*
+*.log
+*.pt
+*.pth
+*.zip
+*.tar.gz
+*.pem
+*.key
+.ssh/

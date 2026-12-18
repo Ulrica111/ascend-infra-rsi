@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ascend Infra RSI"
+  short_description: "回放昇腾算子任务、校验候选与实验记录，并准备独立 A3 试跑包"
+  default_prompt: "使用 $ascend-infra-rsi 离线运行 #14157，检查候选、回退和复盘结果。"

@@ -1,0 +1,12 @@
+{
+  "repo": "https://github.com/InferMatrixLab/InferRSI",
+  "commit": "e1e4b57922a715b53ae09478d2e63aef7fdbe2c2",
+  "blobs": {
+    "LICENSE": "b09cd7856d58590578ee1a4f3ad45d1310a97f87",
+    "src/inferrsi/harness/evaluator/project.py": "9ac7a5a060fcde6628935b4a47a6d1b41ff937f8",
+    "src/inferrsi/harness/evaluator/measurement.py": "a324e33587f238bf1e7642640899d169e50776ef",
+    "src/inferrsi/harness/records/artifact_primitives.py": "68cef6253c55657a0eee7820a98c8f1c686773fb",
+    "src/inferrsi/harness/records/evidence.py": "91b9e6feadd48a7892b71b1d5b92c15c860d01b5",
+    "src/inferrsi/harness/records/optimization_log.py": "b97732b056e0a01b8fde6aabccbf355603c2fdc6"
+  }
+}
