@@ -1,0 +1,47 @@
+{
+  "task": "self-check",
+  "goal": "离线检查实验流程、错误拒绝和版本保留",
+  "source_path": "baseline.py",
+  "files": [
+    "baseline.py"
+  ],
+  "quality_cases": [
+    "empty",
+    "exact",
+    "overflow",
+    "fifo"
+  ],
+  "profiles": {
+    "cpu": {
+      "primary": "mixed",
+      "guards": [
+        "short"
+      ],
+      "scope": "cpu_self_check",
+      "pairs": 10,
+      "events": 3,
+      "warmups": 2
+    }
+  },
+  "min_improvement_pct": 3,
+  "guard_regression_pct": 3,
+  "aa_noise_pct": 3,
+  "timeout_s": 60,
+  "rounds": 1,
+  "negative": {
+    "id": "negative",
+    "old": "if total + length > budget:",
+    "new": "if total + length >= budget:",
+    "hypothesis": "故意排除刚好填满预算的请求",
+    "falsifier": "错误没有被检测到，停止实验"
+  },
+  "variants": [
+    {
+      "id": "remaining",
+      "old": "    total = 0\n    for i, length in enumerate(lengths):\n        if total + length > budget:\n            return i\n        total += length",
+      "new": "    for i, length in enumerate(lengths):\n        if length > budget:\n            return i\n        budget -= length",
+      "hypothesis": "用剩余预算判断前缀是否可接纳，减少一次加法",
+      "falsifier": "任何边界输出不符则拒绝，仅在 CPU 验证流程"
+    }
+  ]
+}

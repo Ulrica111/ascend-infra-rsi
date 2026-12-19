@@ -9,25 +9,21 @@ import subprocess
 import sys
 import time
 
-from task14157 import (POLICY, ROOT, input_root, source, check, sha, verify, history,
-                       read, dump, variant, table, CASES)
+from task_api import (ROOT, RUNS, DEFAULT, adapter, check, config, dump, read,
+                      run_for, sha, task_files, task_names, variant)
 from bridge import PIN, assess, file_lock
 
-RUNS = ROOT/"runs"
-MUTANT = {"id":"negative", "old":"for prev_pos in tl.range(pos):",
-          "new":"for prev_pos in tl.range(0):", "hypothesis":"故意忽略前序草稿，检查裁判能否发现",
-          "falsifier":"若未拒绝，则禁止后续晋级"}
 CONTROL = {"id":"aa", "hypothesis":"同源码自对照", "falsifier":"漂移超过阈值"}
-FILES = ("rsi.py","task14157.py","cpu14157.py","bridge.py","worker.py","vendor/upstream.json")
+FILES = ("rsi.py","task_api.py","bridge.py","worker.py","review.py","vendor/upstream.json")
 
 
 def flags(cfg, backend):
-    cpu = backend == "cpu"
+    profile = cfg["profiles"][backend]
     return dict(quality_command=["worker.py","quality"], measure_command=["worker.py","measurement"],
-                scope="cpu_semantics_only" if cpu else "a3_kernel_screen_only",
+                scope=profile["scope"],
                 quality_key="passed", metric_key="latency_us", metric_unit="us",
                 direction="minimize", min_improvement_pct=cfg["min_improvement_pct"],
-                decision="paired", warmups=0, repetitions=6 if cpu else cfg["pairs"])
+                decision="paired", warmups=0, repetitions=profile["pairs"])
 
 
 def grade(name, backend, assessment, cfg):
@@ -58,17 +54,19 @@ def attempt(run, cfg, backend, lease, item, before, after):
     folder = run/name
     folder.mkdir()
     cpu = backend == "cpu"
+    profile = cfg["profiles"][backend]
     plan = dict(backend=backend, settings=flags(cfg,backend), mechanism=item, lease=lease,
                 sources={"baseline":sha(before.encode()), "candidate":sha(after.encode())},
-                primary="OP-15" if cpu else cfg["primary"], guards=["OP-13","OP-16"] if cpu else cfg["guards"],
-                guard_regression_pct=cfg["guard_regression_pct"], warmups=1 if cpu else cfg["warmups"],
-                events=1 if cpu else cfg["events"])
+                primary=profile["primary"], guards=profile["guards"], task_files=task_files(cfg["task"]),
+                quality_cases=cfg["quality_cases"], quality_mode=cfg.get("quality_mode","predicate"),
+                guard_regression_pct=cfg["guard_regression_pct"], warmups=profile["warmups"],
+                events=profile["events"])
     dump(folder/"plan.json", plan)
     for side, content in (("baseline",before),("candidate",after)):
         (folder/(side+".py")).write_bytes(content.encode())
     (folder/"change.diff").write_bytes("".join(difflib.unified_diff(before.splitlines(True),after.splitlines(True),
-                         fromfile="a/vllm_ascend/worker/v2/sample/penalties.py",
-                         tofile="b/vllm_ascend/worker/v2/sample/penalties.py")).encode())
+                         fromfile="a/"+cfg["source_path"],
+                         tofile="b/"+cfg["source_path"])).encode())
     start = time.monotonic()
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
                OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
@@ -81,6 +79,7 @@ def attempt(run, cfg, backend, lease, item, before, after):
         with (folder/"worker.log").open("wb") as log:
             subprocess.run([sys.executable,"-B",str(ROOT/"worker.py"),str(folder)], env=env, cwd=ROOT,
                            stdout=log, stderr=subprocess.STDOUT, timeout=cfg["timeout_s"], check=True)
+        check(task_files(cfg["task"])==plan["task_files"], "执行期间任务文件改变")
         check(read(folder/"plan.json")==plan and read(run/"protocol.json")==cfg, "执行中协议变动")
         assessment = assess(folder,plan)
         action = grade(name, backend, assessment,cfg)
@@ -120,16 +119,17 @@ def next_variants(cfg, previous, baseline):
     return sorted(cfg["variants"], key=priority)[:cfg["rounds"]]
 
 
-def campaign(backend,lease):
-    cfg = read(POLICY)
-    root = input_root()
-    verify(root,cfg)
+def campaign(backend,lease,name=DEFAULT):
     if backend=="npu":
         check(sys.platform=="linux" and lease and lease==os.getenv("ASCEND_RSI_LEASE"),
-              "仅可在已独占分配的 Linux A3 容器内显式指定租约")
+              "仅可在已独占分配的 Linux 容器内显式指定租约")
+    cfg=config(name)
+    check(backend in cfg["profiles"],"任务不支持该后端")
+    task=adapter(name)
+    details=task.doctor()
     from review import latest
-    previous = latest(backend)
-    a = parent = source(root)
+    previous=latest(backend,name)
+    a=parent=task.source()
     order = next_variants(cfg,previous,a)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     run = RUNS/(stamp+"-"+backend)
@@ -139,10 +139,10 @@ def campaign(backend,lease):
     meta = dict(id=run.name, task=cfg["task"], backend=backend, upstream=PIN,
                 prior_run=previous[0]["run"] if previous else None,
                 mechanism_order=[x["id"] for x in order],
-                implementation={f:sha((ROOT/f).read_bytes()) for f in FILES},
-                gpu_history=history(root), task_accepted=False, status="RUNNING",
+                implementation={**{f:sha((ROOT/f).read_bytes()) for f in FILES},**task_files(name)},
+                details=details, task_accepted=False, status="RUNNING",
                 parent=sha(a.encode()), initial=sha(a.encode()), rounds=[],
-                blocked=["默认 GPU 逐位基线冲突","缺少端到端验收","尚无独立 NPU 时间线验收"])
+                blocked=cfg.get("pending",[]).copy())
     if backend=="cpu":
         meta["blocked"].append("CPU 回放不提供 NPU 性能证据")
     dump(run/"summary.json",meta)
@@ -152,7 +152,7 @@ def campaign(backend,lease):
         dump(run/"summary.json",meta)
         return row
     try:
-        for item in [CONTROL, MUTANT]+order:
+        for item in [CONTROL, cfg["negative"]]+order:
             proposed = parent if item is CONTROL else variant(parent,item)
             row = record(item,parent,proposed)
             if row["action"].startswith("STOP"):
@@ -166,7 +166,7 @@ def campaign(backend,lease):
                 final = record(dict(id="final",hypothesis="新进程复验当前优胜者与原始基线",
                                     falsifier="不再稳定领先则退回起点"),a,parent)
                 if final["action"]=="SCREEN_PASS":
-                    meta["status"]="A3_SCREEN_CONFIRMED"
+                    meta["status"]="NPU_SCREEN_CONFIRMED"
                     (run/"screened.py").write_bytes(parent.encode())
                 else:
                     meta.update(status="FINAL_NOT_CONFIRMED",parent=meta["initial"])
@@ -175,12 +175,12 @@ def campaign(backend,lease):
     finally:
         if meta["status"]=="RUNNING":
             meta["status"]="INTERRUPTED"
-        if meta["status"]!="A3_SCREEN_CONFIRMED":
+        if meta["status"]!="NPU_SCREEN_CONFIRMED":
             meta["parent"]=meta["initial"]
         dump(run/"summary.json",meta)
         dump(run/"SHA256.json",checksums(run))
     print(meta["status"],flush=True)
-    if backend=="npu" and meta["status"] in ("A3_SCREEN_CONFIRMED","NO_SELECTION"):
+    if backend=="npu" and meta["status"] in ("NPU_SCREEN_CONFIRMED","NO_SELECTION"):
         from review import collect
         collect(run)
     return int(meta["status"].startswith("STOP") or meta["status"] in ("INTERRUPTED","FINAL_NOT_CONFIRMED"))
@@ -188,18 +188,23 @@ def campaign(backend,lease):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["doctor","replay","npu","status","verify"])
+    parser.add_argument("action",choices=["list","doctor","replay","npu","status","verify"])
+    parser.add_argument("--task", default=DEFAULT, help="已注册的任务名称")
     parser.add_argument("--lease",help="NPU 已分配的独占租约标识，必须与环境一致")
     parser.add_argument("--run",type=Path)
     args=parser.parse_args()
+    if args.action=="list":
+        for name in task_names():
+            cfg=config(name)
+            print(name, ",".join(cfg["profiles"]), cfg["goal"], sep=" | ")
+        return 0
     if args.action=="doctor":
-        root=input_root()
-        verify(root,read(POLICY))
-        print(json.dumps({"task":"14157","project_cases":len(table(root/CASES)),
-                          "InferRSI":PIN,"gpu_history":history(root),"devices_accessed":False},indent=2))
+        cfg=config(args.task)
+        print(json.dumps({"task":cfg["task"],"InferRSI":PIN,"profiles":list(cfg["profiles"]),
+                          "details":adapter(args.task).doctor()},indent=2,ensure_ascii=False))
         return 0
     if args.action in ("status","verify"):
-        run=args.run or max(RUNS.glob("*T*Z-*"),default=None)
+        run=args.run or run_for(args.task)
         check(run is not None, "当前还没有实验")
         if args.action=="verify":
             check(read(run/"SHA256.json")==checksums(run),"实验文件缺失或曾被修改")
@@ -214,7 +219,7 @@ def main():
         return 0
     RUNS.mkdir(exist_ok=True)
     with file_lock(RUNS/"campaign.lock"):
-        return campaign("cpu" if args.action=="replay" else "npu",args.lease)
+        return campaign("cpu" if args.action=="replay" else "npu",args.lease,args.task)
 
 
 if __name__=="__main__":

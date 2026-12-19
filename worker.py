@@ -1,138 +1,71 @@
-"""每次尝试单独启动，输入均为控制器生成的可信源码。"""
-import importlib.metadata
-import itertools
+"""运行单次候选。任务负责输入、语义与计时，框架负责步骤、源码绑定和回执。"""
+import math
 import os
 from pathlib import Path
 import platform
 from statistics import median
 import sys
-import time
 
-from task14157 import (input_root, verify, ref_module, kernel, cases, edge_cases,
-                       read, dump, check, sha, table, CASES)
+from task_api import adapter, check, dump, read, sha, task_files
 from bridge import project
-
-
-def bits(x):
-    return x.contiguous().view(torch.uint8)
-
-
-def compare(fn, host, oracle, target, repeat):
-    data = [x.to(target, copy=True) for x in host]
-    fn(*data)
-    got = data[0].cpu().clone()
-    repeat_ok = True
-    if repeat:
-        data[0].copy_(host[0])
-        fn(*data)
-        repeat_ok = torch.equal(bits(got), bits(data[0].cpu()))
-    intact = all(torch.equal(bits(x), bits(y.cpu())) for x, y in zip(host[1:], data[1:]))
-    same = torch.equal(bits(got), bits(oracle))
-    return dict(ok=same and intact and repeat_ok, identical=same, intact=intact,
-                repeated=repeat_ok if repeat else None, elements=got.numel(),
-                max_abs=float((got.float()-oracle.float()).abs().max()))
-
-
-def measure(fn, data, backend, warmups, events):
-    src = data[0].clone()
-    for _ in range(warmups):
-        data[0].copy_(src)
-        fn(*data)
-    if backend == "cpu":
-        data[0].copy_(src)
-        t = time.perf_counter_ns()
-        fn(*data)
-        times = [(time.perf_counter_ns() - t)/1000]
-    else:
-        device = torch.npu
-        device.synchronize()
-        pairs = [(device.Event(enable_timing=True), device.Event(enable_timing=True)) for _ in range(events)]
-        for begin, end in pairs:
-            data[0].copy_(src)
-            begin.record()
-            fn(*data)
-            end.record()
-        device.synchronize()
-        times = [begin.elapsed_time(end)*1000 for begin,end in pairs]
-    check(min(times) > 0, "计时异常")
-    return {"median_us": median(times), "samples_us": times}
 
 
 def run(folder):
     plan = read(folder/"plan.json")
     cfg = read(folder.parent/"protocol.json")
-    root, backend = input_root(), plan["backend"]
-    check(backend in ("cpu", "npu"), "未知执行环境")
-    original = verify(root, cfg)
-    ref = ref_module(original)
-    target = "cpu"
-    info = dict(backend=backend, pid=os.getpid(), torch=torch.__version__, python=platform.python_version())
-    if backend == "npu":
-        check(sys.platform == "linux" and os.getenv("ASCEND_RSI_LEASE") == plan["lease"] != "",
-              "未传入有效的设备分配标识")
-        check(os.getenv("ASCEND_LAUNCH_BLOCKING") != "1", "同步调试不可用于计时")
-        original.setup(folder)
-        env = read(folder/"env.json")
-        check("910_93" in env["device"], "此任务配置仅面向昇腾 A3 910_93 系列")
-        target = "npu:0"
-        info.update(device=env["device"], mapping=os.getenv("ASCEND_RT_VISIBLE_DEVICES"),
-                    cann=os.getenv("ASCEND_HOME_PATH"), lease=plan["lease"])
-        for pkg in ("torch-npu","triton-ascend","vllm","vllm-ascend"):
-            info[pkg] = importlib.metadata.version(pkg)
-    dump(folder/"environment.json", info)
-    sources = {s: folder/(s+".py") for s in ("baseline","candidate")}
-    functions = {}
-    for side, path in sources.items():
-        check(sha(path.read_bytes()) == plan["sources"][side], "加载前源码失配")
-        functions[side] = kernel(path, backend)
-        check(Path(functions[side].__code__.co_filename).resolve() == path.resolve(), "调用路径不符")
-    execution = {"status":"running", "steps":[], "source_checks":[]}
-    tags = [plan["primary"], *plan["guards"]]
-    inputs = {}
-    rows = table(root/CASES)
+    name, backend = cfg["task"], plan["backend"]
+    check(backend in cfg["profiles"], "任务未注册所选后端")
+    if backend=="npu":
+        check(sys.platform=="linux" and os.getenv("ASCEND_RSI_LEASE")==plan["lease"] and plan["lease"],
+              "缺少设备分配标识")
+    check(task_files(name)==plan["task_files"], "任务适配器在启动前变化")
+    task = adapter(name)
+    info = task.setup(backend,folder)
+    dump(folder/"environment.json",dict(backend=backend,pid=os.getpid(),python=platform.python_version(),task=name,details=info))
+    impl={}
+    for side,version in plan["sources"].items():
+        path=folder/(side+".py")
+        check(sha(path.read_bytes())==version, "加载前源码失配")
+        fn=task.bind(path,backend)
+        check(Path(fn.__code__.co_filename).resolve()==path.resolve(), "实际加载源码不符")
+        impl[side]=fn
+    execution={"status":"running","steps":[],"source_checks":[]}
     for step in project.project_steps(plan["settings"]):
-        side = step["side"]
-        fn = functions[side]
-        path = sources[side]
-        version = sha(path.read_bytes())
-        check(version == plan["sources"][side], "执行前源码失配")
-        result = dict(loaded_sha256=version, backend=backend, step_id=step["id"])
-        if step["phase"] == "quality":
-            checks = []
-            seq = itertools.chain(edge_cases(torch, ref), cases(root, original, ref, torch, snapshots=backend=="cpu"))
-            for tag, host, expected in seq:
-                outcome = compare(fn, host, expected, target, backend=="npu")
-                checks.append({"id":tag, **outcome})
-                if not outcome["ok"]:
+        side=step["side"]
+        fn=impl[side]
+        path=folder/(side+".py")
+        version=plan["sources"][side]
+        check(sha(path.read_bytes())==version, "执行前源码失配")
+        result=dict(loaded_sha256=version,backend=backend,step_id=step["id"])
+        if step["phase"]=="quality":
+            checks=[]
+            for item in task.quality(fn,backend):
+                check(type(item["ok"]) is bool, "正确性检查未返回布尔值")
+                checks.append(item)
+                if not item["ok"]:
                     break
-            result.update(passed=all(i["ok"] for i in checks), cases=checks)
+            check(checks and [x["id"] for x in checks]==plan["quality_cases"][:len(checks)],"正确性检查缺失或顺序异常")
+            passed=all(x["ok"] for x in checks)
+            check(not passed or len(checks)==len(plan["quality_cases"]), "未覆盖全部正确性用例")
+            result.update(passed=passed,cases=checks)
         else:
-            values = {}
-            for tag in tags:
-                if tag not in inputs:
-                    inputs[tag] = original.inputs(torch,ref,rows[tag])
-                host = inputs[tag]
-                data = [x.to(target, copy=True) for x in host]
-                warmups = plan["warmups"] if step["id"].startswith("measurement-001-") else 0
-                values[tag] = measure(fn, data, backend, warmups, plan["events"])
-                if backend == "npu":
-                    check(torch.equal(bits(data[0].cpu()), bits(ref.pytorch_apply_penalties(
-                        host[0].clone(), *host[1:]))), "计时输出不正确 " + tag)
-            result.update(scenarios=values, latency_us=values[plan["primary"]]["median_us"])
-        check(sha(path.read_bytes()) == version, "执行后源码失配")
-        dump(folder/"execution"/step["id"]/"result.json", result)
+            values={}
+            for tag in [plan["primary"], *plan["guards"]]:
+                warmups=plan["warmups"] if step["id"].startswith("measurement-001-") else 0
+                samples=task.measure(fn,backend,tag,warmups,plan["events"])
+                check(len(samples)==plan["events"] and all(math.isfinite(x) and x>0 for x in samples),"计时异常")
+                values[tag]={"median_us":median(samples),"samples_us":samples}
+            result.update(scenarios=values,latency_us=values[plan["primary"]]["median_us"])
+        check(sha(path.read_bytes())==version, "执行后源码失配")
+        dump(folder/"execution"/step["id"]/"result.json",result)
         execution["steps"].append({"id":step["id"],"status":"completed"})
-        execution["source_checks"].append({"verified":True, "sha256":version})
+        execution["source_checks"].append({"verified":True,"sha256":version})
         dump(folder/"execution.json",execution)
         if result.get("passed") is False:
             break
-    execution["status"] = "completed"
+    execution["status"]="completed"
     dump(folder/"execution.json",execution)
 
 
-if __name__ == "__main__":
-    import torch
-    torch.set_num_threads(1)
-    torch.set_num_interop_threads(1)
-    with torch.inference_mode():
-        run(Path(sys.argv[1]).resolve())
+if __name__=="__main__":
+    run(Path(sys.argv[1]).resolve())

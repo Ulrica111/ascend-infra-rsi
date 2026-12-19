@@ -1,4 +1,4 @@
-"""提供给 Codex 的 #14157 入口。默认只检查，任何操作都不会访问远端。"""
+"""Ascend Infra RSI 的本地 Skill 入口。默认列出任务，不执行远程操作。"""
 import argparse
 import os
 from pathlib import Path
@@ -13,8 +13,9 @@ if not (PROJECT/"rsi.py").is_file():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", default="doctor",
-                        choices=["doctor","replay","status","verify","review","find","package"])
+    parser.add_argument("action", nargs="?", default="list",
+                        choices=["list","doctor","replay","status","verify","review","find","package"])
+    parser.add_argument("--task", default="self-check", help="任务目录名")
     parser.add_argument("--root", type=Path, default=PROJECT)
     parser.add_argument("--run", type=Path)
     args = parser.parse_args()
@@ -25,14 +26,12 @@ def main():
         parser.error("未找到 Ascend Infra RSI，请指定 --root")
     py = sys.executable
     if args.action=="replay":
-        local = base.parent/"12月任务-vllm-ascend-apply_penalties-14157"/".verify-cpu"/"Scripts"/"python.exe"
-        if local.is_file():
-            py = str(local)
+        py = os.getenv("ASCEND_RSI_PYTHON",sys.executable)
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", OMP_NUM_THREADS="1",
                MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", CUDA_VISIBLE_DEVICES="-1",
                ASCEND_RT_VISIBLE_DEVICES="")
     def launch(*cmd):
-        subprocess.run([py,"-B",*cmd], cwd=base, env=env, check=True)
+        subprocess.run([py,"-B",*cmd,"--task",args.task], cwd=base, env=env, check=True)
     opt = ["--run",str(args.run.resolve())] if args.run else []
     if opt and args.action not in ("review","verify","status"):
         parser.error("此操作不接受 --run")

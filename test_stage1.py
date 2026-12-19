@@ -1,42 +1,47 @@
-"""无需 GPU、NPU、torch 或网络。使用真实留存回执与隔离的临时测试副本。"""
+"""无需 GPU、NPU、torch 或网络。在临时目录内生成自检回执并验证。"""
 from pathlib import Path
 import os
 import shutil
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
 from bridge import assess, project, check_vendor
-from rsi import RUNS, flags, grade, next_variants, campaign
-from task14157 import read, dump, source, input_root, verify, POLICY, sha, variant
+from rsi import flags, grade, next_variants, campaign
+from task_api import ROOT, DEFAULT, read, dump, adapter, config, task_dir, sha, variant
 from review import validate
 
 
 class Project(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.cfg=read(POLICY)
-        cls.root=input_root()
-        cls.receipts=next((x for x in sorted(RUNS.glob("*T*Z-cpu"),reverse=True)
-                      if read(x/"summary.json")["status"]=="CPU_REPLAY_COMPLETE"),None)
+        cls.cfg=config(DEFAULT)
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.base=Path(cls.tmp.name)
+        for path in ROOT.glob("*.py"):
+            shutil.copy2(path,cls.base/path.name)
+        for folder in ("vendor","tasks/self-check"):
+            shutil.copytree(ROOT/folder,cls.base/folder)
+        for command in (["rsi.py","replay"],["rsi.py","verify"],["review.py"]):
+            subprocess.run([sys.executable,"-B",*command],cwd=cls.base,check=True,capture_output=True)
+        cls.receipts=next((cls.base/"runs").glob("*T*Z-cpu"))
 
     def test_pins(self):
         check_vendor()
-        if not self.root.exists():
-            self.skipTest("需要 #14157 任务目录")
-        self.assertEqual(verify(self.root,self.cfg).COMMIT,self.cfg["commit"])
+        self.assertTrue(adapter(DEFAULT).doctor()["checks"])
 
     def test_replay(self):
-        if self.receipts is None:
-            self.skipTest("需要一次已完成的 CPU 回放")
         s=validate(self.receipts)
         self.assertEqual(s["parent"],s["initial"])
         self.assertFalse(s["task_accepted"])
         rejected=s["rounds"][1]
-        self.assertEqual((rejected["action"],rejected["first_failure"]),("REJECTED_AS_EXPECTED","repeat-31"))
+        self.assertEqual((rejected["action"],rejected["first_failure"]),("REJECTED_AS_EXPECTED","exact"))
 
     def test_abbas(self):
-        steps=project.project_steps(flags(self.cfg,"npu"))
+        steps=project.project_steps(flags(self.cfg,"cpu"))
         self.assertEqual([x["side"] for x in steps[2:6]],["baseline","candidate","candidate","baseline"])
 
     def test_noise_and_gates(self):
@@ -60,24 +65,22 @@ class Project(unittest.TestCase):
         self.assertEqual(grade("aa","npu",d,self.cfg),"STOP_DRIFT")
 
     def test_no_lease(self):
-        with patch("rsi.verify"), patch.dict(os.environ,{},clear=True), self.assertRaisesRegex(ValueError, "租约"):
+        with patch.dict(os.environ,{},clear=True), self.assertRaisesRegex(ValueError, "租约"):
             campaign("npu",None)
 
     def test_knowledge_changes_order(self):
-        if not self.root.exists():
-            self.skipTest("需要 #14157 任务目录")
-        base=source(self.root)
+        base=adapter(DEFAULT).source()
         items=self.cfg["variants"]
+        second=dict(items[0],id="alt",new=items[0]["new"].replace("budget -= length","budget = budget - length"))
+        cfg=dict(self.cfg,variants=[items[0],second])
         previous=[dict(base=sha(base.encode()),source=sha(variant(base,items[0]).encode()),
                        action="ROLLBACK_QUALITY")]
-        self.assertEqual(next_variants(self.cfg,previous,base)[0]["id"],items[1]["id"])
+        self.assertEqual(next_variants(cfg,previous,base)[0]["id"],"alt")
 
     def test_tampering(self):
-        if self.receipts is None:
-            self.skipTest("需要一次已完成的 CPU 回放")
-        with tempfile.TemporaryDirectory(dir=RUNS) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)/"trial"
-            shutil.copytree(self.receipts/"tile2048",folder)
+            shutil.copytree(self.receipts/"remaining",folder)
             plan=read(folder/"plan.json")
             result=folder/"execution/measurement-001-candidate/result.json"
             doc=read(result)
@@ -88,6 +91,22 @@ class Project(unittest.TestCase):
             (folder/"candidate.py").write_text("pass",encoding="utf-8")
             with self.assertRaisesRegex(ValueError,"候选版本"):
                 assess(folder,plan)
+
+    def test_task_boundaries(self):
+        with self.assertRaises(ValueError):
+            task_dir("../invalid")
+        with patch.dict(os.environ, {"ASCEND_RSI_LEASE":"isolated-test"}), patch.object(sys,"platform","linux"):
+            with self.assertRaisesRegex(ValueError,"不支持"):
+                campaign("npu","isolated-test",DEFAULT)
+
+    def test_review_evidence(self):
+        out=self.base/"knowledge"/DEFAULT/self.receipts.name
+        records=read(out/"records.json")
+        self.assertEqual([row["id"] for row in records],["aa","negative","remaining"])
+        self.assertTrue(all(not row["approved_for_release"] for row in records))
+        report=(out/"复盘.md").read_text(encoding="utf-8")
+        self.assertIn(f"# {DEFAULT} 实验复盘",report)
+        self.assertIn("4 / 4",report)
 
     def test_incomplete_execution(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,10 +1,10 @@
-"""只读重判和经验检索。CPU 记录只能产生语义建议，不能参加 A3 性能排名。"""
+"""只读重判和经验检索。CPU 记录只能产生语义建议，不能参加 NPU 性能排名。"""
 import argparse
 import json
 from pathlib import Path
 import sys
 from rsi import RUNS, checksums, grade
-from task14157 import read, check, sha, dump, ROOT
+from task_api import read, check, sha, dump, ROOT, DEFAULT, config, run_for
 from bridge import assess
 
 
@@ -29,34 +29,35 @@ def validate(run):
         check(grade(name,summary["backend"],result,cfg) == row["action"], "晋级逻辑不一致")
         if row["action"]=="SCREEN_PASS":
             previous = row["sources"]["candidate"]
-    expected = previous if summary["status"]=="A3_SCREEN_CONFIRMED" else summary["initial"]
+    expected = previous if summary["status"] in ("A3_SCREEN_CONFIRMED","NPU_SCREEN_CONFIRMED") else summary["initial"]
     check(summary["parent"] == expected, "父版本指针异常")
     return summary
 
 
 def collect(run):
     s = validate(run)
-    out = ROOT/"knowledge"/"14157"/s["id"]
+    name=s["task"]
+    check(name.replace("-","_").isidentifier() or name.isdecimal(),"非法任务名")
+    check(s["id"]==run.name,"运行目录不匹配")
+    out = ROOT/"knowledge"/name/s["id"]
     out.mkdir(parents=True,exist_ok=True)
     records = []
-    lines = ["# #14157 实验复盘", "", "## 范围", "",
+    lines = ["# "+name+" 实验复盘", "", "## 范围", "",
              "实验编号 `"+s["id"]+"`。控制器状态 `"+s["status"]+"`。",
-             "本次运行没有自动合并补丁。历史默认 GPU 对照逐位一致 %d/48，绝对误差超限 %d 个元素。" %
-             (s["gpu_history"]["default_gpu_bitwise_matches"],s["gpu_history"]["default_gpu_above_1e-5"])]
+             "本次运行没有自动合并补丁。"]
     if s.get("prior_run"):
         lines.append("已读取同后端历史复盘 `"+s["prior_run"]+"`，新候选优先。")
     if s["backend"]=="cpu":
-        lines += ["", "**仅 CPU 语义回放。** 以 48 组历史 A3 输出与 7 组自建边界为参考。"
-                  "CPU 耗时受串行解释开销影响，不能作为 NPU 加速比或候选排序依据。"]
+        lines += ["", "**仅 CPU 回放。** 结果不能用于 NPU 性能排名或自动发布。"]
     lines += ["","## 逐轮判定","","| 轮次 | 语义通过 / 实测 | 处理 | 根据 |","|---|---:|---|---|"]
     for r in s["rounds"]:
         trial = run/r["id"]
         plan = read(trial/"plan.json")
         action = r["action"]
         if action=="REJECTED_AS_EXPECTED":
-            tip="在新候选上优先复查重复草稿和尾块。故障注入已触发正确性拒绝。"
+            tip="故障注入已触发正确性拒绝。保留失败输入作为回归检查。"
         elif action=="DIAGNOSTIC_ONLY":
-            tip="进入候选清单，待独占 A3 上验证。不能按 CPU 时间排序。"
+            tip="已完成离线验证。保留原始版本，不按 CPU 计时推断设备收益。"
         elif action=="CPU_NOISY":
             tip="自对照波动过大，仅保留功能验证，禁止采用性能结论。"
         elif action=="ROLLBACK_QUALITY":
@@ -66,7 +67,7 @@ def collect(run):
         elif action.startswith("STOP"):
             tip="暂停搜索，查看本轮 worker.log、环境和失败回执。"
         elif action=="SCREEN_PASS":
-            tip="仅通过单算子筛选，核对 final 及整任务缺口。"
+            tip="仅通过本轮筛选，核对 final 及整任务缺口。"
         else:
             tip="检查配对区间、对照退化与命中路径，保持原父版本。"
         records.append(dict(task=s["task"],backend=s["backend"],run=s["id"],id=r["id"],
@@ -90,13 +91,16 @@ def collect(run):
     return records
 
 
-def latest(backend):
-    for path in sorted((ROOT/"knowledge"/"14157").glob("*-"+backend+"/records.json"),reverse=True):
+def latest(backend,name=DEFAULT):
+    aliases = [name,*config(name).get("previous_names",[])]
+    check(all(a.replace("-","_").isidentifier() or a.isdecimal() for a in aliases),"任务名异常")
+    paths = [p for a in aliases for p in (ROOT/"knowledge"/a).glob("*-"+backend+"/records.json")]
+    for path in sorted(paths,key=lambda p:p.parent.name,reverse=True):
         records = read(path)
         if records:
             run = RUNS/path.parent.name
             summary=validate(run)
-            check(summary["backend"] == backend and all(
+            check(summary["task"] in aliases and summary["backend"] == backend and all(
                 sha((ROOT/r["receipts"]).read_bytes())==r["evidence_sha256"] for r in records),
                 "记录与实验不符")
             check([r["source"] for r in records] == [r["sources"]["candidate"] for r in summary["rounds"]]
@@ -108,14 +112,15 @@ def latest(backend):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--task",default=DEFAULT)
     p.add_argument("--run",type=Path)
     p.add_argument("--backend",choices=["cpu","npu"],default="cpu")
     p.add_argument("--find",action="store_true")
     args=p.parse_args()
     if args.find:
-        print(json.dumps(latest(args.backend),ensure_ascii=False,indent=2))
+        print(json.dumps(latest(args.backend,args.task),ensure_ascii=False,indent=2))
     else:
-        path=args.run or max(RUNS.glob("*T*Z-"+args.backend),default=None)
+        path=args.run or run_for(args.task,args.backend)
         if path is None:
             sys.exit("未找到对应实验")
         collect(path.resolve())

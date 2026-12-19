@@ -4,7 +4,7 @@ from pathlib import Path
 import math
 from statistics import median
 import sys
-from task14157 import ROOT, check, read, sha
+from task_api import ROOT, check, read, sha
 
 VENDOR = ROOT / "vendor"
 LOCK = VENDOR / "upstream.json"
@@ -39,12 +39,18 @@ def assess(folder, plan):
         check(payload["loaded_sha256"] == plan["sources"][side] and
               payload["backend"] == plan["backend"] and payload["step_id"] == entry["id"], "回执与执行计划不符")
         if entry["phase"] == "quality" and payload["passed"]:
-            ids = [f"repeat-{n}" for n in (31,32,33,4095,4096,4097,151936)]
-            ids += [f"ACC-{i:02}" for i in range(1,49)]
-            check([x["id"] for x in payload["cases"]] == ids and all(
-                x["ok"] and x["identical"] and x["intact"] and x["max_abs"] == 0
-                and (plan["backend"]=="cpu" or x["repeated"]) for x in payload["cases"]),
-                "精度覆盖或输入状态异常")
+            cases=payload["cases"]
+            ids=plan.get("quality_cases")
+            if ids is None:
+                # 兼容已封存的旧协议，旧版只接受逐位一致的张量输出。
+                baseline=read(folder/"execution"/"quality-baseline"/"result.json")["cases"]
+                ids=[x["id"] for x in baseline]
+            check(ids and [x["id"] for x in cases]==ids and all(x["ok"] is True for x in cases),
+                  "精度覆盖或输入状态异常")
+            if plan.get("quality_mode","bitwise")=="bitwise":
+                check(all(x["identical"] and x["intact"] and x["max_abs"]==0
+                          and (plan["backend"]=="cpu" or x["repeated"]) for x in cases),
+                      "位模式或只读输入不一致")
         if entry["phase"] == "measurement":
             for tag in [plan["primary"],*plan["guards"]]:
                 scenario = payload["scenarios"][tag]
