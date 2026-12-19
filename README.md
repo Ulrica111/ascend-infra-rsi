@@ -2,7 +2,7 @@
 
 Ascend Infra RSI 基于 InferRSI，为昇腾推理系统提供通用的自进化实验框架，面向算子、调度、计算图和通信优化。它把候选生成、独立评测、版本回退和经验复用放在同一套流程中，具体任务通过适配器接入。
 
-**开发状态**　公共版本包含实验控制器、配对评测器、Codex Skill 和不依赖设备的自检。实际硬件和推理框架的支持范围由安装的任务适配器决定。
+**开发状态**　公共版本包含实验控制器、配对评测器和无需加速卡的 CPU 自检。实际硬件和推理框架的支持范围由安装的任务适配器决定。
 
 ## 快速开始
 
@@ -10,22 +10,13 @@ Ascend Infra RSI 基于 InferRSI，为昇腾推理系统提供通用的自进化
 
 ```bash
 python -B rsi.py list
-python -B skills/ascend-infra-rsi/scripts/ascend.py replay --task self-check
+python -B rsi.py replay --task self-check
+python -B review.py --task self-check
 python -B rsi.py verify --task self-check
 python -B -m unittest -v test_stage1
 ```
 
 `self-check` 是内置的 CPU 自检，使用合成输入验证正常候选与错误候选的处理。预期输出包括 `REJECTED_AS_EXPECTED` 和 `CPU_REPLAY_COMPLETE`。自检不使用真实业务数据，不提供昇腾性能结论。
-
-## 从 Codex 使用
-
-[Codex Skill](skills/ascend-infra-rsi/SKILL.md) 可以列出适配器、发起 CPU 回放、核查回执和生成复盘。若将 Skill 单独安装，设置 `ASCEND_RSI_ROOT` 指向仓库根目录。`ASCEND_RSI_PYTHON` 可选择已准备好的任务 Python 环境。
-
-- `$ascend-infra-rsi 列出当前可用的任务和后端`
-- `$ascend-infra-rsi 在 CPU 上运行框架自检，确认错误候选被拒绝`
-- `$ascend-infra-rsi 查看选定任务最近一次复盘，说明下一轮先验证什么`
-
-命令行入口为 `python -B skills/ascend-infra-rsi/scripts/ascend.py <操作> --task <任务名>`。`doctor` 检查输入，`replay` 运行并复盘，`status` 查看结果，`verify` 重判，`find` 检索经验，`review` 重新生成复盘，`package` 打包。`status`、`verify` 和 `review` 可用 `--run <目录>` 指定已有实验。
 
 ## 技术边界
 
@@ -73,3 +64,13 @@ python -B -m unittest -v test_stage1
 `package` 在 `dist/` 生成指定任务的 ZIP 和 SHA-256，并在独立临时目录中检验解压后的输入。打包命令不会连接设备。只有声明了 `npu` 后端、完成实际设备分配且确认卡空闲的任务，才可在隔离 Linux 容器中启动设备实验。
 
 `python -B rsi.py npu --task <任务名> --lease <分配标识>` 要求标识与环境变量 `ASCEND_RSI_LEASE` 一致。使用非敏感标识，不要填写凭据。该字段不负责分配设备或检测其他租户。项目文件锁只防止同一份工作目录内的并发实验。
+
+## 可选集成
+
+如需在 Codex 中使用，可通过 [项目 Skill](skills/ascend-infra-rsi/SKILL.md) 列出适配器、发起 CPU 回放、核查回执和生成复盘。若将 Skill 单独安装，设置 `ASCEND_RSI_ROOT` 指向仓库根目录。`ASCEND_RSI_PYTHON` 可选择已准备好的任务 Python 环境。
+
+- `$ascend-infra-rsi 列出当前可用的任务和后端`
+- `$ascend-infra-rsi 在 CPU 上运行框架自检，确认错误候选被拒绝`
+- `$ascend-infra-rsi 查看选定任务最近一次复盘，说明下一轮先验证什么`
+
+命令行入口为 `python -B skills/ascend-infra-rsi/scripts/ascend.py <操作> --task <任务名>`。`doctor` 检查输入，`replay` 运行并复盘，`status` 查看结果，`verify` 重判，`find` 检索经验，`review` 重新生成复盘，`package` 打包。`status`、`verify` 和 `review` 可用 `--run <目录>` 指定已有实验。
