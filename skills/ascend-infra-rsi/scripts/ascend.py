@@ -14,10 +14,11 @@ if not (PROJECT/"rsi.py").is_file():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", default="list",
-                        choices=["list","doctor","replay","status","verify","review","find","package"])
+                        choices=["list","init","doctor","replay","status","verify","review","find","package"])
     parser.add_argument("--task", default="self-check", help="任务目录名")
     parser.add_argument("--root", type=Path, default=PROJECT)
     parser.add_argument("--run", type=Path)
+    parser.add_argument("--template", default="project-check", help="新建任务的模板")
     args = parser.parse_args()
     if args.root is None:
         parser.error("请使用 --root 或设置 ASCEND_RSI_ROOT 指定项目根目录")
@@ -35,7 +36,9 @@ def main():
     opt = ["--run",str(args.run.resolve())] if args.run else []
     if opt and args.action not in ("review","verify","status"):
         parser.error("此操作不接受 --run")
-    if args.action=="find":
+    if args.action=="init":
+        launch("rsi.py","init","--template",args.template)
+    elif args.action=="find":
         launch("review.py","--find")
     elif args.action=="review":
         launch("review.py",*opt)
@@ -51,7 +54,8 @@ def main():
             sys.exit("未能唯一确定本次运行，请用 review --run 指定实验目录")
         run=str(new.pop())
         launch("rsi.py","verify","--run",run)
-        launch("review.py","--run",run)
+        if not (base/"knowledge"/args.task/Path(run).name/"records.json").is_file():
+            launch("review.py","--run",run)
     else:
         launch("rsi.py",args.action,*opt)
 

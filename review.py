@@ -4,11 +4,14 @@ import json
 from pathlib import Path
 import sys
 from rsi import RUNS, checksums, grade
-from task_api import read, check, sha, dump, ROOT, DEFAULT, config, run_for
+from task_api import read, check, sha, dump, ROOT, DEFAULT, config, run_for, require_task
 from bridge import assess
 
 
 def validate(run):
+    if read(run/"protocol.json").get("protocol") == 2:
+        from experiment.campaign import verify
+        return verify(run)
     check(read(run/"SHA256.json") == checksums(run), "实验摘要不匹配")
     summary = read(run/"summary.json")
     cfg = read(run/"protocol.json")
@@ -54,7 +57,9 @@ def collect(run):
         trial = run/r["id"]
         plan = read(trial/"plan.json")
         action = r["action"]
-        if action=="REJECTED_AS_EXPECTED":
+        if s.get("protocol") == 2:
+            tip=r["reason"]
+        elif action=="REJECTED_AS_EXPECTED":
             tip="故障注入已触发正确性拒绝。保留失败输入作为回归检查。"
         elif action=="DIAGNOSTIC_ONLY":
             tip="已完成离线验证。保留原始版本，不按 CPU 计时推断设备收益。"
@@ -72,13 +77,26 @@ def collect(run):
             tip="检查配对区间、对照退化与命中路径，保持原父版本。"
         records.append(dict(task=s["task"],backend=s["backend"],run=s["id"],id=r["id"],
                       action=action,source=r["sources"]["candidate"],base=s["initial"],
-                      hypothesis=r["hypothesis"],falsifier=plan["mechanism"]["falsifier"],
+                      hypothesis=r["hypothesis"],falsifier=plan["mechanism"].get("falsifier", "按协议检查项与指标判定"),
                       first_failure=r.get("first_failure"),next_step=tip,approved_for_release=False,
                       receipts=str((trial/"assessment.json").relative_to(ROOT).as_posix()),
                       evidence_sha256=sha((trial/"assessment.json").read_bytes())))
         label = f"{r['passed']} / {r['checked']}" if "checked" in r else "未完成"
+        if "metrics" in r:
+            records[-1]["metrics"] = r["metrics"]
+        if "candidate" in r:
+            label = f"{sum(r['candidate'].values())} / {len(r['candidate'])}"
         lines.append(f"| [{r['id']}](../../../runs/{s['id']}/{r['id']}/assessment.json) | {label} | {action} | "
                      + (r.get("first_failure") or r["reason"])+" |")
+    metrics = [(r["id"], k, m) for r in s["rounds"] for k, m in r.get("metrics", {}).items()]
+    if metrics:
+        lines += ["", "## 配对判定", "", "区间为按优化方向归一的比值，大于 1 表示改善。自对照行检查噪声。",
+                  "", "| 轮次 | 指标 | 单位 | 方向 | 比值区间 | 通过 |",
+                  "|---|---|---|---|---|---|"]
+        for trial_id, key, m in metrics:
+            bounds = " ~ ".join(f"{v:.5g}" for v in (m["interval"] or [])) or "不可用"
+            ok = "是" if m["passed"] else "否"
+            lines.append(f"| {trial_id} | {key} | {m['unit']} | {m['direction']} | {bounds} | {ok} |")
     lines += ["","## 下轮建议",""]+["- **"+r["id"]+"**  "+r["next_step"] for r in records]
     lines += ["","## 未完成的验收",""]+["- "+v for v in s["blocked"]]
     lines += ["",f"[逐轮台账](../../../runs/{s['id']}/ledger.jsonl) · [完整汇总](../../../runs/{s['id']}/summary.json)"]
@@ -123,4 +141,5 @@ if __name__=="__main__":
         path=args.run or run_for(args.task,args.backend)
         if path is None:
             sys.exit("未找到对应实验")
+        require_task(path,args.task)
         collect(path.resolve())

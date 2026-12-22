@@ -1,22 +1,31 @@
 # Ascend Infra RSI
 
-Ascend Infra RSI 基于 InferRSI，为昇腾推理系统提供通用的自进化实验框架，面向算子、调度、计算图和通信优化。它把候选生成、独立评测、版本回退和经验复用放在同一套流程中，具体任务通过适配器接入。
+Ascend Infra RSI 是面向昇腾基础设施的通用自进化实验框架。工程通过任务协议提供源码、候选补丁、构建与验收命令。引擎管理独立工作区、正确性检查、配对测量和实验复盘。接入新工程无需注册领域类型或修改核心代码。
 
-**开发状态**　公共版本包含实验控制器、配对评测器和无需加速卡的 CPU 自检。实际硬件和推理框架的支持范围由安装的任务适配器决定。
+**开发状态**　工程协议 2 支持本地 Git 提交和显式文件快照，兼容原有 Python 函数任务。当前由开发者或外部工具提供候选。硬件执行与业务验收依赖任务命令，内置示例仅用 CPU。
 
 ## 快速开始
 
-需要 Python 3.11 或更高版本。下面的命令只用标准库和仓库内的 InferRSI 模块，无需设备或实验数据。
+新工程建议使用 Python 3.11+ 和 Git。以下命令创建一个独立的本地任务，验证多文件补丁、错误对照和修复回归。
 
 ```bash
 python -B rsi.py list
-python -B rsi.py replay --task self-check
-python -B review.py --task self-check
-python -B rsi.py verify --task self-check
-python -B -m unittest -v test_stage1
+python -B rsi.py init --task my-project
+python -B rsi.py doctor --task my-project
+python -B rsi.py replay --task my-project
+python -B rsi.py verify --task my-project
+python -B rsi.py status --task my-project
 ```
 
-`self-check` 是内置的 CPU 自检，使用合成输入验证正常候选与错误候选的处理。预期输出包括 `REJECTED_AS_EXPECTED` 和 `CPU_REPLAY_COMPLETE`。自检不使用真实业务数据，不提供昇腾性能结论。
+预期错误对照被拒绝，单文件修复仍有一项检查失败，完整修复通过离线检查。用 [工程接入指南](docs/task-protocol.md) 替换模板中的基线、候选和验收程序。
+
+| 可运行示例 | 能力 |
+|---|---|
+| [project-check](tasks/project-check/task.json) | 已知错误复现、Python 与配置联合修复 |
+| [project-batch](tasks/project-batch/task.json) | C 工程构建、自对照、不同方向的多指标配对判定，需 GCC |
+| [self-check](tasks/self-check/task.json) | 原有单函数 CPU 自检，保留旧任务入口 |
+
+可直接使用 `python -B rsi.py replay --task project-batch`。运行 `python -B -m unittest -v` 检查两种协议。缺少 GCC 时跳过 C 集成测试。
 
 ## 技术边界
 
@@ -28,7 +37,14 @@ python -B -m unittest -v test_stage1
 
 这是一套供可信开发者使用的实验环境。哈希检查支持追溯与检测意外修改。同一用户有权重写输出与摘要，进程隔离不提供针对恶意候选的安全沙箱。只运行自行审核的代码。系统不会自动合并或推送提交，也不会修改用户现有 Skill 或任何验收门槛。
 
-## 一个实验怎样进行
+## 工程实验流程
+
+1. 固定外部 Git 提交或任务文件快照，检查补丁范围。每个候选都在独立副本中与同一原版比较。
+2. 用任务提供的命令构建和检查。修复任务可以指定哪些原版用例必须失败，候选必须全部通过。
+3. 若配置测量，先用相同源码进行自对照，再对通过检查的候选执行配对测量。支持多个最大化及最小化目标和退化约束。
+4. 记录原始回执、源码摘要、补丁、日志和逐轮判定。工程实验直接生成复盘，CPU 不会晋级或自动写回代码。
+
+## 兼容原有函数任务
 
 1. 读取选定任务的协议，固定原始实现、正确性用例、主指标、对照场景和预算。任务文件的摘要随实验保存。
 2. 运行同源码自对照，再注入已知错误。裁判如果没有拒绝错误候选，系统停止后续搜索。
@@ -36,7 +52,7 @@ python -B -m unittest -v test_stage1
 4. CPU 回放只验证流程和语义。对于已接入 NPU 的任务，获选版本还要在新进程中对比原始基线。框架不会自动合并代码或发布版本。
 5. `runs/<运行标识>` 保存实验输入、候选、差异、回执和台账。`knowledge/<任务名>/<运行标识>` 保存经验与复盘。下次实验优先尝试新候选，降低已知错误的优先级。当前策略只重排已声明的候选，不会自行训练模型或修改验收规则。
 
-## 接入任务
+### 函数适配器接口
 
 适配器把具体框架、卡型和工作负载留在任务目录。团队共享的任务放进 `tasks/<名称>/`，只用于开发的任务放进已忽略的 `local_tasks/<名称>/`。名称使用小写英文字母开头，可包含数字、下划线和连字符。两个目录不得重名。
 
@@ -50,7 +66,7 @@ python -B -m unittest -v test_stage1
 | `measure(fn, backend, tag, warmups, events)` | 按指定场景返回正的微秒样本。当前通用判据以延迟越低越好为目标 |
 | `bundle()` | 可选。为离线包提供明确允许导出的输入文件。分享前检查包内数据 |
 
-框架面向四类优化，真正的正确性标准和测量边界需要由对应适配器实现。
+下表列举部分工程的验证思路，任务协议不限定领域。
 
 | 方向 | 建议对照 | 关键检查 |
 |---|---|---|
@@ -61,7 +77,7 @@ python -B -m unittest -v test_stage1
 
 ## 打包与设备执行
 
-`package` 在 `dist/` 生成指定任务的 ZIP 和 SHA-256，并在独立临时目录中检验解压后的输入。打包命令不会连接设备。只有声明了 `npu` 后端、完成实际设备分配且确认卡空闲的任务，才可在隔离 Linux 容器中启动设备实验。
+工程任务需用显式文件快照打包，外部 Git 工程默认不导出。`package` 在 `dist/` 生成指定任务的 ZIP 和 SHA-256，并在独立临时目录中检验解压后的输入。打包命令不会连接设备。只有声明了 `npu` 后端、完成实际设备分配且确认卡空闲的任务，才可在隔离 Linux 容器中启动设备实验。
 
 `python -B rsi.py npu --task <任务名> --lease <分配标识>` 要求标识与环境变量 `ASCEND_RSI_LEASE` 一致。使用非敏感标识，不要填写凭据。该字段不负责分配设备或检测其他租户。项目文件锁只防止同一份工作目录内的并发实验。
 
@@ -73,4 +89,4 @@ python -B -m unittest -v test_stage1
 - `$ascend-infra-rsi 在 CPU 上运行框架自检，确认错误候选被拒绝`
 - `$ascend-infra-rsi 查看选定任务最近一次复盘，说明下一轮先验证什么`
 
-命令行入口为 `python -B skills/ascend-infra-rsi/scripts/ascend.py <操作> --task <任务名>`。`doctor` 检查输入，`replay` 运行并复盘，`status` 查看结果，`verify` 重判，`find` 检索经验，`review` 重新生成复盘，`package` 打包。`status`、`verify` 和 `review` 可用 `--run <目录>` 指定已有实验。
+命令行入口为 `python -B skills/ascend-infra-rsi/scripts/ascend.py <操作> --task <任务名>`。`init` 从模板创建本地工程任务，`doctor` 检查输入，`replay` 运行并复盘，`status` 查看结果，`verify` 重判，`find` 检索经验，`review` 重新生成复盘，`package` 打包。`status`、`verify` 和 `review` 可用 `--run <目录>` 指定已有实验。

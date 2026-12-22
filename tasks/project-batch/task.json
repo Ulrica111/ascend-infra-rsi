@@ -1,0 +1,72 @@
+{
+  "protocol": 2,
+  "task": "project-batch",
+  "goal": "按批处理同一序列，增加每批元素数并限制缓冲区大小",
+  "project": {
+    "files": [
+      "batch.c"
+    ]
+  },
+  "editable": [
+    "batch.c"
+  ],
+  "checks": {
+    "sum": "pass",
+    "tail": "pass"
+  },
+  "profiles": {
+    "cpu": {
+      "build": [
+        "gcc",
+        "-std=c11",
+        "-O2",
+        "batch.c",
+        "-o",
+        "batch.exe"
+      ],
+      "check": [
+        "{workspace}/batch.exe",
+        "check"
+      ],
+      "measure": [
+        "{workspace}/batch.exe",
+        "measure"
+      ],
+      "timeout_s": 30,
+      "pairs": 6,
+      "warmups": 1,
+      "aa_noise_pct": 3,
+      "metrics": {
+        "items_per_batch": {
+          "unit": "items/batch",
+          "direction": "maximize",
+          "min_improvement_pct": 25
+        },
+        "buffer_size": {
+          "unit": "bytes",
+          "direction": "minimize",
+          "max_regression_pct": 0
+        }
+      }
+    }
+  },
+  "negative": {
+    "patch": "drop-tail.patch",
+    "fails": "tail"
+  },
+  "candidates": [
+    {
+      "id": "larger",
+      "patch": "larger.patch",
+      "hypothesis": "使用更大的批次，检查缓冲区是否超预算"
+    },
+    {
+      "id": "reuse",
+      "patch": "reuse.patch",
+      "hypothesis": "利用已有的缓冲空间增加每批元素数"
+    }
+  ],
+  "pending": [
+    "合成示例只验证计数口径与配对流程，不代表实际设备速度"
+  ]
+}

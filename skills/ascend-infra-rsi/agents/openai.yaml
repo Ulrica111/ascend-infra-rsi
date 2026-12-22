@@ -1,4 +1,4 @@
 interface:
   display_name: "Ascend Infra RSI"
-  short_description: "管理昇腾推理框架优化实验，验证候选、审计回执并复用经验"
+  short_description: "管理昇腾工程实验，验证候选、审计回执并复用经验"
   default_prompt: "使用 $ascend-infra-rsi 列出可用的优化任务，查看实验状态与待验证项。"

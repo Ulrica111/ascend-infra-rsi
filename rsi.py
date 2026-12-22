@@ -10,7 +10,8 @@ import sys
 import time
 
 from task_api import (ROOT, RUNS, DEFAULT, adapter, check, config, dump, read,
-                      run_for, sha, task_files, task_names, variant)
+                      run_for, sha, task_files, task_names, variant, checksums, require_task,
+                      require_backend, initialize)
 from bridge import PIN, assess, file_lock
 
 CONTROL = {"id":"aa", "hypothesis":"同源码自对照", "falsifier":"漂移超过阈值"}
@@ -101,11 +102,6 @@ def attempt(run, cfg, backend, lease, item, before, after):
     return row
 
 
-def checksums(run):
-    return {f.relative_to(run).as_posix():sha(f.read_bytes()) for f in sorted(run.rglob("*"))
-            if f.is_file() and "jit-cache" not in f.parts and f!=run/"SHA256.json"}
-
-
 def next_variants(cfg, previous, baseline):
     # 仅用相同基线同后端的历史决定顺序。未尝试的新变体优先，已知错误最后复查。
     actions = {r["source"]: r["action"] for r in previous if r["base"] == sha(baseline.encode())}
@@ -120,11 +116,11 @@ def next_variants(cfg, previous, baseline):
 
 
 def campaign(backend,lease,name=DEFAULT):
-    if backend=="npu":
-        check(sys.platform=="linux" and lease and lease==os.getenv("ASCEND_RSI_LEASE"),
-              "仅可在已独占分配的 Linux 容器内显式指定租约")
     cfg=config(name)
-    check(backend in cfg["profiles"],"任务不支持该后端")
+    if cfg.get("protocol") == 2:
+        from experiment.campaign import start
+        return start(cfg, backend, lease)
+    require_backend(cfg,backend,lease)
     task=adapter(name)
     details=task.doctor()
     from review import latest
@@ -188,25 +184,40 @@ def campaign(backend,lease,name=DEFAULT):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["list","doctor","replay","npu","status","verify"])
+    parser.add_argument("action",choices=["list","init","doctor","replay","npu","status","verify"])
     parser.add_argument("--task", default=DEFAULT, help="已注册的任务名称")
     parser.add_argument("--lease",help="NPU 已分配的独占租约标识，必须与环境一致")
     parser.add_argument("--run",type=Path)
+    parser.add_argument("--template", default="project-check", help="初始化时复制的工程任务模板")
     args=parser.parse_args()
+    if args.action=="init":
+        initialize(args.task, args.template)
+        return 0
     if args.action=="list":
         for name in task_names():
             cfg=config(name)
-            print(name, ",".join(cfg["profiles"]), cfg["goal"], sep=" | ")
+            print(name, "协议 "+str(cfg.get("protocol",1)), ",".join(cfg["profiles"]), cfg["goal"], sep=" | ")
         return 0
     if args.action=="doctor":
         cfg=config(args.task)
+        if cfg.get("protocol") == 2:
+            from experiment.workspace import doctor
+            details = doctor(cfg)
+        else:
+            details = adapter(args.task).doctor()
         print(json.dumps({"task":cfg["task"],"InferRSI":PIN,"profiles":list(cfg["profiles"]),
-                          "details":adapter(args.task).doctor()},indent=2,ensure_ascii=False))
+                          "details":details},indent=2,ensure_ascii=False))
         return 0
     if args.action in ("status","verify"):
         run=args.run or run_for(args.task)
         check(run is not None, "当前还没有实验")
+        require_task(run,args.task)
         if args.action=="verify":
+            if read(run/"protocol.json").get("protocol") == 2:
+                from experiment.campaign import verify
+                verify(run)
+                print("工程实验回执、逐步重判和台账一致")
+                return 0
             check(read(run/"SHA256.json")==checksums(run),"实验文件缺失或曾被修改")
             for row in read(run/"summary.json")["rounds"]:
                 folder=run/row["id"]

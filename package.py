@@ -13,11 +13,19 @@ from task_api import ROOT, DEFAULT, adapter, config, task_files, check, read, sh
 
 def build(name=DEFAULT):
     check_vendor()
-    config(name)
-    task=adapter(name)
-    task.doctor()
+    cfg=config(name)
+    if cfg.get("protocol") == 2:
+        from experiment.workspace import doctor
+        check("files" in cfg["project"], "外部 Git 工程不自动导出，请用 project.files 明确列出可分享的快照")
+        doctor(cfg)
+        task = None
+    else:
+        task=adapter(name)
+        task.doctor()
     runner = ["rsi.py","task_api.py","bridge.py","worker.py","review.py",
               "vendor/upstream.json","README.md"]
+    if cfg.get("protocol") == 2:
+        runner += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/"experiment").glob("*.py"))]
     runner += ["vendor/"+p for p in read(VENDOR/"upstream.json")["blobs"]]
     runner += list(task_files(name))
     files = {"ascend-infra-rsi/"+s:(ROOT,ROOT/s) for s in runner}

@@ -1,0 +1,52 @@
+{
+  "protocol": 2,
+  "task": "project-check",
+  "goal": "修复分配大小向下取整及默认对齐粒度错误",
+  "project": {
+    "files": [
+      "allocation.py",
+      "defaults.json"
+    ]
+  },
+  "editable": [
+    "allocation.py",
+    "defaults.json"
+  ],
+  "files": [
+    "check.py"
+  ],
+  "checks": {
+    "zero": "pass",
+    "aligned": "pass",
+    "tail": "fail",
+    "default_alignment": "fail"
+  },
+  "profiles": {
+    "cpu": {
+      "check": [
+        "{python}",
+        "{task}/check.py"
+      ],
+      "timeout_s": 30
+    }
+  },
+  "negative": {
+    "patch": "negative.patch",
+    "fails": "zero"
+  },
+  "candidates": [
+    {
+      "id": "partial",
+      "patch": "partial.patch",
+      "hypothesis": "只修复向上取整，检查默认参数是否仍错误"
+    },
+    {
+      "id": "complete",
+      "patch": "complete.patch",
+      "hypothesis": "同时修复向上取整和默认对齐粒度"
+    }
+  ],
+  "pending": [
+    "仅供本地开发演示，需要针对实际工程替换实现和检查条件"
+  ]
+}

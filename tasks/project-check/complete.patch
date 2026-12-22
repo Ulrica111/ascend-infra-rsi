@@ -1,0 +1,13 @@
+diff --git a/allocation.py b/allocation.py
+--- a/allocation.py
++++ b/allocation.py
+@@ -1,2 +1,2 @@
+ def reserve(size, alignment):
+-    return size // alignment * alignment
++    return (size + alignment - 1) // alignment * alignment
+diff --git a/defaults.json b/defaults.json
+--- a/defaults.json
++++ b/defaults.json
+@@ -1 +1 @@
+-{"alignment": 8}
++{"alignment": 16}

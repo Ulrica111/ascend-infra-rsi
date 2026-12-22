@@ -1,0 +1,9 @@
+diff --git a/batch.c b/batch.c
+--- a/batch.c
++++ b/batch.c
+@@ -6,4 +6,4 @@
+ /* 批次和缓冲区容量独立配置。 */
+-#define BATCH 2
++#define BATCH 4
+ #define CAPACITY 4
+ /* 固定输入包含不能整除的尾部。 */
